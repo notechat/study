@@ -1,0 +1,20 @@
+create table public.profiles(id uuid primary key references auth.users(id), name text not null);
+create table public.sessions(id uuid primary key default gen_random_uuid(), user_id uuid not null references public.profiles(id), subject text not null, started_at timestamptz not null default now(), ended_at timestamptz, limit_seconds integer not null default 0 check(limit_seconds in (0,1500,3000)), check(ended_at is null or ended_at >= started_at));
+create unique index one_active_session on public.sessions(user_id) where ended_at is null;
+create table public.tasks(id uuid primary key default gen_random_uuid(), user_id uuid not null references public.profiles(id), title text not null, done boolean not null default false);
+alter table public.profiles enable row level security;
+alter table public.sessions enable row level security;
+alter table public.tasks enable row level security;
+create function public.is_member() returns boolean language sql stable security definer set search_path=public as $$ select exists(select 1 from public.profiles where id=auth.uid()) $$;
+create policy member_profiles on public.profiles for select to authenticated using(public.is_member());
+create policy member_sessions on public.sessions for select to authenticated using(public.is_member());
+create policy member_tasks on public.tasks for select to authenticated using(public.is_member());
+create policy own_tasks_insert on public.tasks for insert to authenticated with check(public.is_member() and user_id=auth.uid());
+create policy own_tasks_update on public.tasks for update to authenticated using(user_id=auth.uid()) with check(user_id=auth.uid());
+create function public.start_focus(p_subject text,p_limit integer) returns void language plpgsql security definer set search_path=public as $$ begin if not public.is_member() then raise exception 'Not a member'; end if; insert into public.sessions(user_id,subject,limit_seconds) values(auth.uid(),p_subject,p_limit); end $$;
+create function public.stop_focus() returns void language plpgsql security definer set search_path=public as $$ begin update public.sessions set ended_at=least(now(),case when limit_seconds>0 then started_at+make_interval(secs=>limit_seconds) else now() end) where user_id=auth.uid() and ended_at is null; end $$;
+revoke all on function public.start_focus(text,integer) from public; revoke all on function public.stop_focus() from public;
+grant execute on function public.start_focus(text,integer),public.stop_focus() to authenticated;
+alter publication supabase_realtime add table public.sessions,public.tasks;
+-- After creating two users in Authentication, insert their UUIDs below (replace placeholders):
+-- insert into public.profiles(id,name) values ('FIRST_USER_UUID','Your name'),('SECOND_USER_UUID','Friend name');
